@@ -6,3 +6,4 @@
 - [x] T004 SvelteKit `trackConversion`: same.
 - [x] T005 Tests per integration, proven to fail on base.
 - [x] T006 `pnpm typecheck`, `pnpm test`, `pnpm verify:workspace`.
+- [x] T007 Node 18 fallback to `node:crypto` `webcrypto` (preloaded) in each sender, plus a no-global-crypto test per integration.

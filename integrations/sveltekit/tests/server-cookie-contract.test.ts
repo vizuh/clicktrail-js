@@ -96,3 +96,25 @@ describe('server sender: event_id without a business key (#88)', () => {
     expect(event(0)['event_id']).not.toBe(event(1)['event_id']);
   });
 });
+
+describe('server sender: no global WebCrypto (Node 18)', () => {
+  it('still sends a key-less conversion with a random id and does not delay the call', async () => {
+    vi.stubGlobal('crypto', undefined);
+    vi.resetModules();
+    try {
+      const { trackConversion: fresh } = await import('../src/server-events.js');
+      const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
+      const pending = fresh(
+        { headers: { get: () => null } },
+        { event: 'lead', endpoint: ENDPOINT, siteId: 's1', fetch: fetchImpl },
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await pending;
+      const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      const body = JSON.parse(String(init.body)) as { events: Array<Record<string, unknown>> };
+      expect(body.events[0]!['event_id']).toMatch(/^evt_[0-9a-f-]{36}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

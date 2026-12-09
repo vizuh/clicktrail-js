@@ -125,9 +125,23 @@ function normalizeEventId(value: unknown): string {
   return eventId.startsWith('evt_') ? eventId : `evt_${eventId}`;
 }
 
-function defaultRandomBytes(): RandomBytesFn {
+type WebCryptoLike = Pick<Crypto, 'getRandomValues'>;
+
+function globalWebCrypto(): WebCryptoLike | undefined {
   const webCrypto = (globalThis as { crypto?: Crypto }).crypto;
-  if (!webCrypto?.getRandomValues) {
+  return webCrypto?.getRandomValues ? webCrypto : undefined;
+}
+
+// Node 18 has no global WebCrypto. Load node:crypto once at module load (top-level
+// await, only when the global is missing) so the track path stays synchronous and
+// delivery timing is unchanged. Runtimes with globalThis.crypto never touch it.
+const nodeWebCrypto: WebCryptoLike | undefined = globalWebCrypto()
+  ? undefined
+  : await import('node:crypto').then((m) => m.webcrypto as WebCryptoLike, () => undefined);
+
+function defaultRandomBytes(): RandomBytesFn {
+  const webCrypto = globalWebCrypto() ?? nodeWebCrypto;
+  if (!webCrypto) {
     throw new TypeError('clicktrail server: no WebCrypto available; pass options.randomBytes.');
   }
   return (byteLength) => webCrypto.getRandomValues(new Uint8Array(byteLength));

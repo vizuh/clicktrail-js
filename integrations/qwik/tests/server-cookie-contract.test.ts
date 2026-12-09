@@ -129,3 +129,23 @@ describe('server sender: event_id without a business key (#88)', () => {
     expect(ids[0]).not.toBe(ids[1]);
   });
 });
+
+describe('server sender: no global WebCrypto (Node 18)', () => {
+  it('still sends a key-less conversion with a random id and does not delay the call', async () => {
+    vi.stubGlobal('crypto', undefined);
+    vi.resetModules();
+    try {
+      const { ClickTrailServer: Fresh } = await import('../src/server.js');
+      const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
+      const server = new Fresh({ endpoint: 'https://c.test', siteId: 's1', fetch: fetchImpl });
+      const pending = server.trackLead({ identity: { payload: {} } });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      const body = JSON.parse(String(init.body)) as { events: Array<Record<string, unknown>> };
+      expect(body.events[0]!['event_id']).toMatch(/^evt_[0-9a-f-]{36}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

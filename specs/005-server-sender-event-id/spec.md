@@ -18,4 +18,4 @@
 
 ## Notes
 
-Node 18 has no global WebCrypto: key-less conversions there must pass `randomBytes` (same message as the shared package). Other integrations were grepped for time-derived ids; none found.
+Node 18 has no global WebCrypto: each sender falls back to `node:crypto` `webcrypto`, loaded once at module load (top-level await, only when the global is missing) so the track path stays synchronous; it throws only when neither exists (same message as the shared package; `randomBytes` still overrides). Other integrations were grepped for time-derived ids; none found.
