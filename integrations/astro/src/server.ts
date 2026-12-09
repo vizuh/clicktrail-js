@@ -28,9 +28,11 @@ import {
 } from '@vizuh/clicktrail/browser';
 import {
   deriveStableEventId,
+  mintEventId,
   isSafeHttpUrl,
   toCanonicalEventName,
 } from '@vizuh/clicktrail-core';
+import type { RandomBytesFn } from '@vizuh/clicktrail-core';
 
 export interface ServerIdentity {
   /** Canonical flat attribution payload from the `attribution` cookie. */
@@ -98,6 +100,8 @@ export interface ClickTrailServerConfig {
   siteId?: string;
   workspaceId?: string;
   fetch?: typeof fetch;
+  /** Random byte source for minted event ids. Defaults to WebCrypto. */
+  randomBytes?: RandomBytesFn;
 }
 
 export interface ConversionInput<D extends Record<string, unknown>> {
@@ -142,6 +146,30 @@ function requireNonEmptyString(value: unknown, field: string): string {
 function normalizeEventId(value: unknown): string {
   const eventId = requireNonEmptyString(value, 'eventId');
   return eventId.startsWith('evt_') ? eventId : `evt_${eventId}`;
+}
+
+type WebCryptoLike = Pick<Crypto, 'getRandomValues'>;
+
+function globalWebCrypto(): WebCryptoLike | undefined {
+  const webCrypto = (globalThis as { crypto?: Crypto }).crypto;
+  return webCrypto?.getRandomValues ? webCrypto : undefined;
+}
+
+// Node 18 has no global WebCrypto. Start loading node:crypto at module load via a
+// plain dynamic import (no top-level await, so the module stays synchronous to
+// evaluate and require()-able). Send paths await it once before minting a random
+// id. Runtimes with globalThis.crypto never touch it. The promise never rejects.
+let nodeWebCrypto: WebCryptoLike | undefined;
+const nodeWebCryptoLoading: Promise<void> | undefined = globalWebCrypto()
+  ? undefined
+  : import('node:crypto').then((m) => { nodeWebCrypto = m.webcrypto as WebCryptoLike; }, () => undefined);
+
+function defaultRandomBytes(): RandomBytesFn {
+  const webCrypto = globalWebCrypto() ?? nodeWebCrypto;
+  if (!webCrypto) {
+    throw new TypeError('clicktrail server: no WebCrypto available; pass config.randomBytes.');
+  }
+  return (byteLength) => webCrypto.getRandomValues(new Uint8Array(byteLength));
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -214,11 +242,13 @@ export class ClickTrailServer {
   private readonly siteId?: string;
   private readonly workspaceId?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly randomBytes?: RandomBytesFn;
 
   constructor(config: ClickTrailServerConfig) {
     this.endpoint = requireSafeHttpUrl(config.endpoint, 'endpoint');
     this.fetchImpl = config.fetch ?? fetch;
     if (config.siteId !== undefined) this.siteId = config.siteId;
+    if (config.randomBytes !== undefined) this.randomBytes = config.randomBytes;
     if (config.workspaceId !== undefined) this.workspaceId = config.workspaceId;
   }
 
@@ -255,13 +285,17 @@ export class ClickTrailServer {
     const bookingId = optionalText(inputData['bookingId']);
     const orderId = optionalText(inputData['orderId']) ?? optionalText(inputData['transactionId']);
     const startDate = optionalText(inputData['startDate']);
-    const businessKey = orderId ?? bookingId ?? leadId ?? occurredAt;
-    const eventId = input.eventId === undefined
-      ? deriveStableEventId(
-          this.siteId ?? 'unspecified-site',
-          JSON.stringify([canonicalName, businessKey]),
-        )
-      : normalizeEventId(input.eventId);
+    const businessKey = orderId ?? bookingId ?? leadId ?? input.now;
+    // Explicit id wins; a business key (or caller-supplied `now`) derives a
+    // stable id so retries dedupe; otherwise mint a random id (never wall clock).
+    const eventId = input.eventId !== undefined
+      ? normalizeEventId(input.eventId)
+      : businessKey !== undefined
+        ? deriveStableEventId(
+            this.siteId ?? 'unspecified-site',
+            JSON.stringify([canonicalName, businessKey]),
+          )
+        : mintEventId(this.randomBytes ?? defaultRandomBytes());
     return buildEventPayload(payload, canonicalName, {
       ...data,
       ...(formId !== undefined ? { form_id: formId } : {}),
@@ -286,6 +320,7 @@ export class ClickTrailServer {
   }
 
   async trackLead(input: ConversionInput<LeadData>): Promise<SendResult> {
+    if (nodeWebCryptoLoading && !nodeWebCrypto) await nodeWebCryptoLoading;
     return this.send([this.build('lead', input)]);
   }
 
@@ -297,6 +332,7 @@ export class ClickTrailServer {
     ) {
       throw new TypeError('clicktrail server: booking.value must be a positive finite number.');
     }
+    if (nodeWebCryptoLoading && !nodeWebCrypto) await nodeWebCryptoLoading;
     return this.send([this.build('booking', input)]);
   }
 
@@ -304,6 +340,7 @@ export class ClickTrailServer {
     requireNonEmptyString(input.data?.transactionId, 'purchase.transactionId');
     requirePositiveNumber(input.data?.value, 'purchase.value');
     requireNonEmptyString(input.data?.currency, 'purchase.currency');
+    if (nodeWebCryptoLoading && !nodeWebCrypto) await nodeWebCryptoLoading;
     return this.send([this.build('purchase', input)]);
   }
 }

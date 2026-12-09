@@ -157,3 +157,67 @@ describe('ClickTrailServer', () => {
     expect(() => new ClickTrailServer({ endpoint: 'https://127.0.0.1/events' })).toThrow(/public absolute https/);
   });
 });
+
+describe('ClickTrailServer event_id without a business key (#88)', () => {
+  function sentIds(fetchMock: ReturnType<typeof vi.fn>): unknown[] {
+    return fetchMock.mock.calls.map((c) => {
+      const init = (c as unknown as [string, RequestInit])[1];
+      return (JSON.parse(String(init.body)) as { events: Array<Record<string, unknown>> }).events[0]!['event_id'];
+    });
+  }
+
+  it('mints distinct random ids for conversions in the same millisecond', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const fetchMock = okFetch();
+      const server = makeServer(fetchMock);
+      await server.trackLead({ identity: { payload: {} } });
+      await server.trackLead({ identity: { payload: {} } });
+      const [a, b] = sentIds(fetchMock) as string[];
+      expect(a).toMatch(/^evt_[0-9a-f-]{36}$/);
+      expect(b).not.toBe(a);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the injected random byte source only when no business key exists', async () => {
+    const fetchMock = okFetch();
+    const randomBytes = vi.fn((n: number) => new Uint8Array(n).fill(7));
+    const server = new ClickTrailServer({
+      endpoint: 'https://collector.example.com/v1/events',
+      siteId: 's1',
+      fetch: fetchMock as unknown as typeof fetch,
+      randomBytes,
+    });
+    await server.trackLead({ identity: { payload: {} } });
+    await server.trackLead({ identity: { payload: {} }, data: { leadId: 'L1' } });
+    await server.trackLead({ identity: { payload: {} }, data: { leadId: 'L1' } });
+    expect(randomBytes).toHaveBeenCalledTimes(1);
+    const ids = sentIds(fetchMock);
+    expect(ids[1]).toBe(ids[2]);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+});
+
+describe('server sender: no global WebCrypto (Node 18)', () => {
+  it('still sends a key-less conversion with a random id and does not delay the call', async () => {
+    vi.stubGlobal('crypto', undefined);
+    vi.resetModules();
+    try {
+      const { ClickTrailServer: Fresh } = await import('../src/server.js');
+      await vi.dynamicImportSettled();
+      const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
+      const server = new Fresh({ endpoint: 'https://c.test', siteId: 's1', fetch: fetchImpl });
+      const pending = server.trackLead({ identity: { payload: {} } });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      const body = JSON.parse(String(init.body)) as { events: Array<Record<string, unknown>> };
+      expect(body.events[0]!['event_id']).toMatch(/^evt_[0-9a-f-]{36}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
