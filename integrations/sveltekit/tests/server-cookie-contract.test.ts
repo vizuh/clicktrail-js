@@ -103,6 +103,7 @@ describe('server sender: no global WebCrypto (Node 18)', () => {
     vi.resetModules();
     try {
       const { trackConversion: fresh } = await import('../src/server-events.js');
+      await vi.dynamicImportSettled();
       const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
       const pending = fresh(
         { headers: { get: () => null } },

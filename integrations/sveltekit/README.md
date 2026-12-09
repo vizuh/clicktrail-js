@@ -85,7 +85,7 @@ export const actions = {
 
 Validation contract (identical to `@vizuh/clicktrail-server`): money fields must be positive finite numbers with a non-empty ISO-4217 currency; invalid input rejects as a promise; `send` resolves `{ ok, status }` and never throws into host request handling.
 
-Every event carries an `evt_` `event_id`: pass `eventId` to reuse a stable key across retries; when it is omitted, the helper derives an ID from `orderId`/`bookingId`/`leadId`, or from a caller-supplied `now`; with none of these it mints a random `evt_<uuid>`. Pass the optional `randomBytes` `trackConversion` option to supply your own random source. Only canonical attribution fields are read from the attribution cookie; conversion fields such as `value`, `currency`, `order_id` or `consent` must come from your server code.
+Every event carries an `evt_` `event_id`: pass `eventId` to reuse a stable key across retries; when it is omitted, the helper derives a stable ID from `orderId` ?? `bookingId` ?? `leadId`; with none of these it mints a random `evt_<uuid>`. Pass the optional `randomBytes` `trackConversion` option to supply your own random source. Only canonical attribution fields are read from the attribution cookie; conversion fields such as `value`, `currency`, `order_id` or `consent` must come from your server code.
 
 ## Privacy
 

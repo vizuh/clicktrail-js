@@ -158,12 +158,14 @@ function globalWebCrypto(): WebCryptoLike | undefined {
   return webCrypto?.getRandomValues ? webCrypto : undefined;
 }
 
-// Node 18 has no global WebCrypto. Load node:crypto once at module load (top-level
-// await, only when the global is missing) so the track path stays synchronous and
-// delivery timing is unchanged. Runtimes with globalThis.crypto never touch it.
-const nodeWebCrypto: WebCryptoLike | undefined = globalWebCrypto()
+// Node 18 has no global WebCrypto. Start loading node:crypto at module load via a
+// plain dynamic import (no top-level await, so the module stays synchronous to
+// evaluate and require()-able). Send paths await it once before minting a random
+// id. Runtimes with globalThis.crypto never touch it. The promise never rejects.
+let nodeWebCrypto: WebCryptoLike | undefined;
+const nodeWebCryptoLoading: Promise<void> | undefined = globalWebCrypto()
   ? undefined
-  : await import('node:crypto').then((m) => m.webcrypto as WebCryptoLike, () => undefined);
+  : import('node:crypto').then((m) => { nodeWebCrypto = m.webcrypto as WebCryptoLike; }, () => undefined);
 
 function defaultRandomBytes(): RandomBytesFn {
   const webCrypto = globalWebCrypto() ?? nodeWebCrypto;
@@ -266,6 +268,7 @@ export class ClickTrailServer {
   }
 
   async trackLead(input: ConversionInput<LeadData>): Promise<SendResult> {
+    if (nodeWebCryptoLoading && !nodeWebCrypto) await nodeWebCryptoLoading;
     return this.send([this.build('lead', input)]);
   }
 
@@ -277,6 +280,7 @@ export class ClickTrailServer {
     ) {
       throw new TypeError('clicktrail server: booking.value must be a positive finite number.');
     }
+    if (nodeWebCryptoLoading && !nodeWebCrypto) await nodeWebCryptoLoading;
     return this.send([this.build('booking', input)]);
   }
 
@@ -284,6 +288,7 @@ export class ClickTrailServer {
     requireNonEmptyString(input.data?.transactionId, 'purchase.transactionId');
     requirePositiveNumber(input.data?.value, 'purchase.value');
     requireNonEmptyString(input.data?.currency, 'purchase.currency');
+    if (nodeWebCryptoLoading && !nodeWebCrypto) await nodeWebCryptoLoading;
     return this.send([this.build('purchase', input)]);
   }
 }

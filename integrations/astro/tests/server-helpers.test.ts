@@ -207,6 +207,7 @@ describe('server sender: no global WebCrypto (Node 18)', () => {
     vi.resetModules();
     try {
       const { ClickTrailServer: Fresh } = await import('../src/server.js');
+      await vi.dynamicImportSettled();
       const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
       const server = new Fresh({ endpoint: 'https://c.test', siteId: 's1', fetch: fetchImpl });
       const pending = server.trackLead({ identity: { payload: {} } });
