@@ -157,3 +157,46 @@ describe('ClickTrailServer', () => {
     expect(() => new ClickTrailServer({ endpoint: 'https://127.0.0.1/events' })).toThrow(/public absolute https/);
   });
 });
+
+describe('ClickTrailServer event_id without a business key (#88)', () => {
+  function sentIds(fetchMock: ReturnType<typeof vi.fn>): unknown[] {
+    return fetchMock.mock.calls.map((c) => {
+      const init = (c as unknown as [string, RequestInit])[1];
+      return (JSON.parse(String(init.body)) as { events: Array<Record<string, unknown>> }).events[0]!['event_id'];
+    });
+  }
+
+  it('mints distinct random ids for conversions in the same millisecond', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const fetchMock = okFetch();
+      const server = makeServer(fetchMock);
+      await server.trackLead({ identity: { payload: {} } });
+      await server.trackLead({ identity: { payload: {} } });
+      const [a, b] = sentIds(fetchMock) as string[];
+      expect(a).toMatch(/^evt_[0-9a-f-]{36}$/);
+      expect(b).not.toBe(a);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the injected random byte source only when no business key exists', async () => {
+    const fetchMock = okFetch();
+    const randomBytes = vi.fn((n: number) => new Uint8Array(n).fill(7));
+    const server = new ClickTrailServer({
+      endpoint: 'https://collector.example.com/v1/events',
+      siteId: 's1',
+      fetch: fetchMock as unknown as typeof fetch,
+      randomBytes,
+    });
+    await server.trackLead({ identity: { payload: {} } });
+    await server.trackLead({ identity: { payload: {} }, data: { leadId: 'L1' } });
+    await server.trackLead({ identity: { payload: {} }, data: { leadId: 'L1' } });
+    expect(randomBytes).toHaveBeenCalledTimes(1);
+    const ids = sentIds(fetchMock);
+    expect(ids[1]).toBe(ids[2]);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+});

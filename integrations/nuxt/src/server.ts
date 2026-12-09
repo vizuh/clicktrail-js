@@ -27,9 +27,11 @@ import {
 } from '@vizuh/clicktrail/browser';
 import {
   deriveStableEventId,
+  mintEventId,
   isSafeHttpUrl,
   toCanonicalEventName,
 } from '@vizuh/clicktrail-core';
+import type { RandomBytesFn } from '@vizuh/clicktrail-core';
 
 export interface ServerIdentity {
   /** Canonical flat attribution payload from the `attribution` cookie. */
@@ -97,6 +99,8 @@ export interface ClickTrailServerConfig {
   siteId?: string;
   workspaceId?: string;
   fetch?: typeof fetch;
+  /** Random byte source for minted event ids. Defaults to WebCrypto. */
+  randomBytes?: RandomBytesFn;
 }
 
 export interface ConversionInput<D extends Record<string, unknown>> {
@@ -141,6 +145,14 @@ function normalizeEventId(value: unknown): string {
   return eventId.startsWith('evt_') ? eventId : `evt_${eventId}`;
 }
 
+function defaultRandomBytes(): RandomBytesFn {
+  const webCrypto = (globalThis as { crypto?: Crypto }).crypto;
+  if (!webCrypto?.getRandomValues) {
+    throw new TypeError('clicktrail server: no WebCrypto available; pass config.randomBytes.');
+  }
+  return (byteLength) => webCrypto.getRandomValues(new Uint8Array(byteLength));
+}
+
 function optionalText(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
@@ -165,11 +177,13 @@ export class ClickTrailServer {
   private readonly siteId?: string;
   private readonly workspaceId?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly randomBytes?: RandomBytesFn;
 
   constructor(config: ClickTrailServerConfig) {
     this.endpoint = requireSafeHttpUrl(config.endpoint, 'endpoint');
     this.fetchImpl = config.fetch ?? fetch;
     if (config.siteId !== undefined) this.siteId = config.siteId;
+    if (config.randomBytes !== undefined) this.randomBytes = config.randomBytes;
     if (config.workspaceId !== undefined) this.workspaceId = config.workspaceId;
   }
 
@@ -198,20 +212,21 @@ export class ClickTrailServer {
     const inputData = input.data ?? {};
     const data = sanitizeServerEventInput(inputData);
     const canonicalName = toCanonicalEventName(eventName);
-    // Same resolution as the Astro sender: explicit id, else a stable id from
-    // the business key (falling back to the occurrence time).
+    // Explicit id wins; a business key (or caller-supplied `now`) derives a
+    // stable id so retries dedupe; otherwise mint a random id (never wall clock).
     const businessKey = optionalText(inputData['orderId'])
       ?? optionalText(inputData['transactionId'])
       ?? optionalText(inputData['bookingId'])
       ?? optionalText(inputData['leadId'])
-      ?? input.now
-      ?? new Date().toISOString();
-    const eventId = input.eventId === undefined
-      ? deriveStableEventId(
-          this.siteId ?? 'unspecified-site',
-          JSON.stringify([canonicalName, businessKey]),
-        )
-      : normalizeEventId(input.eventId);
+      ?? input.now;
+    const eventId = input.eventId !== undefined
+      ? normalizeEventId(input.eventId)
+      : businessKey !== undefined
+        ? deriveStableEventId(
+            this.siteId ?? 'unspecified-site',
+            JSON.stringify([canonicalName, businessKey]),
+          )
+        : mintEventId(this.randomBytes ?? defaultRandomBytes());
     return buildEventPayload(payload, canonicalName, {
       ...data,
       event_id: eventId,

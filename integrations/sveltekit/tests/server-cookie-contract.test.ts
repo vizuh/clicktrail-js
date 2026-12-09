@@ -69,3 +69,30 @@ describe('sveltekit server sender: cookie attribution contract', () => {
     await expect(send({ eventId: ' ' })).rejects.toThrow(TypeError);
   });
 });
+
+describe('server sender: event_id without a business key (#88)', () => {
+  it('mints distinct random ids for conversions in the same millisecond', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const { send, event } = capture();
+      await send({});
+      await send({});
+      expect(event(0)['event_id']).toMatch(/^evt_[0-9a-f-]{36}$/);
+      expect(event(1)['event_id']).not.toBe(event(0)['event_id']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the injected random byte source only when no business key exists', async () => {
+    const { send, event } = capture();
+    const randomBytes = vi.fn((n: number) => new Uint8Array(n).fill(7));
+    await send({ randomBytes });
+    await send({ leadId: 'L1', randomBytes });
+    await send({ leadId: 'L1', randomBytes });
+    expect(randomBytes).toHaveBeenCalledTimes(1);
+    expect(event(1)['event_id']).toBe(event(2)['event_id']);
+    expect(event(0)['event_id']).not.toBe(event(1)['event_id']);
+  });
+});

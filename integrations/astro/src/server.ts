@@ -28,9 +28,11 @@ import {
 } from '@vizuh/clicktrail/browser';
 import {
   deriveStableEventId,
+  mintEventId,
   isSafeHttpUrl,
   toCanonicalEventName,
 } from '@vizuh/clicktrail-core';
+import type { RandomBytesFn } from '@vizuh/clicktrail-core';
 
 export interface ServerIdentity {
   /** Canonical flat attribution payload from the `attribution` cookie. */
@@ -98,6 +100,8 @@ export interface ClickTrailServerConfig {
   siteId?: string;
   workspaceId?: string;
   fetch?: typeof fetch;
+  /** Random byte source for minted event ids. Defaults to WebCrypto. */
+  randomBytes?: RandomBytesFn;
 }
 
 export interface ConversionInput<D extends Record<string, unknown>> {
@@ -142,6 +146,14 @@ function requireNonEmptyString(value: unknown, field: string): string {
 function normalizeEventId(value: unknown): string {
   const eventId = requireNonEmptyString(value, 'eventId');
   return eventId.startsWith('evt_') ? eventId : `evt_${eventId}`;
+}
+
+function defaultRandomBytes(): RandomBytesFn {
+  const webCrypto = (globalThis as { crypto?: Crypto }).crypto;
+  if (!webCrypto?.getRandomValues) {
+    throw new TypeError('clicktrail server: no WebCrypto available; pass config.randomBytes.');
+  }
+  return (byteLength) => webCrypto.getRandomValues(new Uint8Array(byteLength));
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -214,11 +226,13 @@ export class ClickTrailServer {
   private readonly siteId?: string;
   private readonly workspaceId?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly randomBytes?: RandomBytesFn;
 
   constructor(config: ClickTrailServerConfig) {
     this.endpoint = requireSafeHttpUrl(config.endpoint, 'endpoint');
     this.fetchImpl = config.fetch ?? fetch;
     if (config.siteId !== undefined) this.siteId = config.siteId;
+    if (config.randomBytes !== undefined) this.randomBytes = config.randomBytes;
     if (config.workspaceId !== undefined) this.workspaceId = config.workspaceId;
   }
 
@@ -255,13 +269,17 @@ export class ClickTrailServer {
     const bookingId = optionalText(inputData['bookingId']);
     const orderId = optionalText(inputData['orderId']) ?? optionalText(inputData['transactionId']);
     const startDate = optionalText(inputData['startDate']);
-    const businessKey = orderId ?? bookingId ?? leadId ?? occurredAt;
-    const eventId = input.eventId === undefined
-      ? deriveStableEventId(
-          this.siteId ?? 'unspecified-site',
-          JSON.stringify([canonicalName, businessKey]),
-        )
-      : normalizeEventId(input.eventId);
+    const businessKey = orderId ?? bookingId ?? leadId ?? input.now;
+    // Explicit id wins; a business key (or caller-supplied `now`) derives a
+    // stable id so retries dedupe; otherwise mint a random id (never wall clock).
+    const eventId = input.eventId !== undefined
+      ? normalizeEventId(input.eventId)
+      : businessKey !== undefined
+        ? deriveStableEventId(
+            this.siteId ?? 'unspecified-site',
+            JSON.stringify([canonicalName, businessKey]),
+          )
+        : mintEventId(this.randomBytes ?? defaultRandomBytes());
     return buildEventPayload(payload, canonicalName, {
       ...data,
       ...(formId !== undefined ? { form_id: formId } : {}),

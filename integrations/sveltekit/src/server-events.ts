@@ -21,8 +21,10 @@ import {
 } from '@vizuh/clicktrail/browser';
 import type { ClickTrailEvent } from '@vizuh/clicktrail/browser';
 import type { AttributionPayload } from '@vizuh/clicktrail-core';
+import type { RandomBytesFn } from '@vizuh/clicktrail-core';
 import {
   deriveStableEventId,
+  mintEventId,
   isSafeHttpUrl,
   toCanonicalEventName,
 } from '@vizuh/clicktrail-core';
@@ -102,6 +104,8 @@ export interface TrackConversionOptions {
   /** Stable caller-owned key reused when the same logical event is retried. */
   eventId?: string;
   fetch?: typeof fetch;
+  /** Random byte source for minted event ids. Defaults to WebCrypto. */
+  randomBytes?: RandomBytesFn;
 }
 
 export interface SendResult {
@@ -119,6 +123,14 @@ function requireNonEmptyString(value: unknown, field: string): string {
 function normalizeEventId(value: unknown): string {
   const eventId = requireNonEmptyString(value, 'eventId');
   return eventId.startsWith('evt_') ? eventId : `evt_${eventId}`;
+}
+
+function defaultRandomBytes(): RandomBytesFn {
+  const webCrypto = (globalThis as { crypto?: Crypto }).crypto;
+  if (!webCrypto?.getRandomValues) {
+    throw new TypeError('clicktrail server: no WebCrypto available; pass options.randomBytes.');
+  }
+  return (byteLength) => webCrypto.getRandomValues(new Uint8Array(byteLength));
 }
 
 function requireSafeHttpUrl(value: unknown, field: string): string {
@@ -167,17 +179,17 @@ export async function trackConversion(
   }
 
   const endpoint = requireSafeHttpUrl(options.endpoint, 'endpoint');
-  // Same resolution as the Astro sender: explicit id, else a stable id from
-  // the business key (falling back to the occurrence time).
-  const eventId = options.eventId === undefined
-    ? deriveStableEventId(
-        options.siteId ?? 'unspecified-site',
-        JSON.stringify([
-          eventName,
-          options.orderId ?? options.bookingId ?? options.leadId ?? new Date().toISOString(),
-        ]),
-      )
-    : normalizeEventId(options.eventId);
+  // Explicit id wins; a business key derives a stable id so retries dedupe;
+  // otherwise mint a random id (never wall clock).
+  const businessKey = options.orderId ?? options.bookingId ?? options.leadId;
+  const eventId = options.eventId !== undefined
+    ? normalizeEventId(options.eventId)
+    : businessKey !== undefined
+      ? deriveStableEventId(
+          options.siteId ?? 'unspecified-site',
+          JSON.stringify([eventName, businessKey]),
+        )
+      : mintEventId(options.randomBytes ?? defaultRandomBytes());
 
   const identity = parseIdentityFromCookies(request.headers.get('cookie'));
   const data = sanitizeServerEventInput({
